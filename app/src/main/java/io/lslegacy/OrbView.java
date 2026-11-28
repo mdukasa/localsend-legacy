@@ -146,7 +146,7 @@ public class OrbView extends View {
 
         Bitmap[] out = new Bitmap[FRAMES];
         for (int i = 0; i < FRAMES; i++) {
-            float angle = i * STEP_DEGREES;
+            float angle = -i * STEP_DEGREES; // negative: the ring turns counterclockwise
             Bitmap frame = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
             Canvas cv = new Canvas(frame);
             // Turn the ring, then relight it with the fixed highlight, clipped to the segments.
