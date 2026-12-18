@@ -56,12 +56,19 @@ Specific fixes for old Android versions:
 ## Features
 
 - Discovery via multicast (224.0.0.167:53317). **Refresh** also scans the subnet over HTTP, for networks that drop multicast
+- **Add by IP** for devices discovery can't find: a full address, `address:port`, or just the last
+  number (`#20`) for one on your own network
+- **Favourites**: long-press a device to add it. Favourites stay in the list and are contacted directly,
+  even when discovery can't see them, and their new address is remembered when it changes
+- **Require PIN** to receive (Settings), like LocalSend's. Sending to a device that requires a PIN asks
+  for it
 - Receive files, with an accept/decline prompt or auto-accept. Files go to `Download/LocalSend/`
 - Receive text messages
 - **History** of the last 30 files and messages received, like LocalSend's. Tap one to open it, or
   long-press to show it in its folder, see its details or remove it. **Open folder** browses
   `Download/LocalSend/`, so phones without a file manager can still reach what they received
-- Send files from the built-in file browser, another app's picker, or any app's **Share** menu, and send text
+- Send files from the built-in file browser, another app's picker, or any app's **Share** menu, and send text.
+  Long-press a folder in the file browser to send all of it, sub-folders included
 - **Check for updates** in Settings: downloads the newest release from GitHub, checks it against
   GitHub's SHA-256 and opens the installer. It brings its own TLS and root certificates, so it works on
   Android 2.3, and still connects when an old phone's clock has reset to 1980
@@ -87,8 +94,7 @@ Specific fixes for old Android versions:
 When we send to an HTTPS peer whose fingerprint we already know, its server certificate is pinned to
 that fingerprint.
 
-Not implemented yet: PIN-protected receivers, the browser "share via link" download API, and an HTTPS
-server mode.
+Not implemented yet: the browser "share via link" download API, and an HTTPS server mode.
 
 ## Build
 
