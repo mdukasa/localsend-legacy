@@ -53,6 +53,22 @@ public class LsService extends Service {
 
         /** The user stopped the app from its notification. */
         void onQuit();
+
+        /** A receiver wants a PIN; call {@link LsService#retryWithPin} with what the user enters. */
+        void onPinRequired(PinRetry retry, boolean wrong);
+    }
+
+    /** A send refused for want of a PIN, kept so it can be sent again with one. */
+    static final class PinRetry {
+        final Device device;
+        final List<Uri> uris;
+        final String text;
+
+        PinRetry(Device device, List<Uri> uris, String text) {
+            this.device = device;
+            this.uris = uris;
+            this.text = text;
+        }
     }
 
     private static final String ACTION_STOP = "io.lslegacy.STOP";
@@ -72,6 +88,7 @@ public class LsService extends Service {
     private volatile String status = "Starting…";
     private volatile MiniHttpServer server;
     private volatile Discovery discovery;
+    private Favorites favorites;
     private Receiver receiver;
     private Sender activeSender;
     private volatile Transfer sending;
@@ -96,6 +113,7 @@ public class LsService extends Service {
         super.onCreate();
         instance = this;
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        favorites = new Favorites(prefs);
         WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
         multicastLock = wm.createMulticastLock("localsend");
         multicastLock.setReferenceCounted(false);
@@ -131,6 +149,7 @@ public class LsService extends Service {
             d.start();
             discovery = d;
             d.announce();
+            probeFavorites();
             setStatus("Ready");
         } catch (Exception e) {
             Log.e(TAG, "startup failed", e);
@@ -219,17 +238,83 @@ public class LsService extends Service {
         return prefs.getBoolean("save_history", true);
     }
 
-    void saveSettings(String alias, boolean autoAccept, boolean saveHistory) {
+    /** LocalSend's "Require PIN" for receiving; null when off. */
+    String receivePin() {
+        String p = prefs.getString("receive_pin", null);
+        return p != null && p.length() > 0 ? p : null;
+    }
+
+    void saveSettings(String alias, boolean autoAccept, boolean saveHistory, String pin) {
+        if (pin != null && pin.length() == 0) pin = null;
+        String old = receivePin();
+        if (old == null ? pin != null : !old.equals(pin)) {
+            if (receiver != null) receiver.clearPinAttempts();
+        }
         prefs.edit().putString("alias", alias).putBoolean("auto_accept", autoAccept)
-                .putBoolean("save_history", saveHistory).commit();
+                .putBoolean("save_history", saveHistory).putString("receive_pin", pin).commit();
         if (discovery != null) discovery.announce();
         stateChanged();
     }
 
+    /** Favourites first (found or not), then the other devices found, in the order they were found. */
     List<Device> devices() {
+        List<Device> out = new ArrayList<Device>();
+        List<Device> others = new ArrayList<Device>();
         synchronized (devices) {
-            return new ArrayList<Device>(devices.values());
+            for (Device fav : favorites.all()) {
+                Device seen = devices.get(fav.key());
+                if (seen == null) seen = devices.get(fav.ip); // a favourite saved without a fingerprint
+                out.add(seen != null ? seen : fav);
+            }
+            for (Device d : devices.values()) if (!out.contains(d)) others.add(d);
         }
+        out.addAll(others);
+        return out;
+    }
+
+    void setFavorite(Device d, boolean on) {
+        if (on) favorites.add(d);
+        else favorites.remove(d);
+        synchronized (devices) {
+            Device seen = devices.get(d.key());
+            if (seen != null) seen.favorite = on;
+        }
+        stateChanged();
+    }
+
+    interface FoundCallback {
+        /** On the main thread; null if nothing answered. */
+        void onResult(Device d);
+    }
+
+    /** "Add by IP": registers with one address directly, for networks where discovery can't see the peer. */
+    void probeAddress(final String ip, final int port, final FoundCallback cb) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                Discovery disc = discovery;
+                final Device d = disc != null ? disc.probeAddress(ip, port) : null;
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        cb.onResult(d);
+                    }
+                });
+            }
+        }, "ls-probe").start();
+    }
+
+    /** Favourites may sit outside the subnet scan, or ignore multicast: ask each one directly. */
+    private void probeFavorites() {
+        final List<Device> favs = favorites.all();
+        if (favs.isEmpty()) return;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                for (Device f : favs) {
+                    Discovery disc = discovery;
+                    if (disc == null) return;
+                    disc.probeAddress(f.ip, f.port);
+                }
+            }
+        }, "ls-favorites").start();
     }
 
     List<String> log() {
@@ -250,6 +335,7 @@ public class LsService extends Service {
         if (discovery != null) {
             discovery.rejoin();
             discovery.announce();
+            probeFavorites();
         }
     }
 
@@ -297,28 +383,49 @@ public class LsService extends Service {
 
     /** Returns false if a send is already running. */
     boolean sendFiles(Device d, List<Uri> uris) {
+        return sendFiles(d, uris, null);
+    }
+
+    private boolean sendFiles(Device d, List<Uri> uris, String pin) {
         if (sending != null) return false;
         acquireWake();
-        newSender(d).sendFiles(d, uris, sendCallback());
+        newSender(d, pin).sendFiles(d, uris, sendCallback(new PinRetry(d, uris, null)));
         return true;
     }
 
     boolean sendText(Device d, String text) {
+        return sendText(d, text, null);
+    }
+
+    private boolean sendText(Device d, String text, String pin) {
         if (sending != null) return false;
-        newSender(d).sendText(d, text, sendCallback());
+        newSender(d, pin).sendText(d, text, sendCallback(new PinRetry(d, null, text)));
         return true;
     }
 
-    private Sender newSender(Device d) {
+    /** Sends again what a receiver refused for want of a PIN. Returns false if another send is running. */
+    boolean retryWithPin(PinRetry r, String pin) {
+        return r.text != null ? sendText(r.device, r.text, pin) : sendFiles(r.device, r.uris, pin);
+    }
+
+    private Sender newSender(Device d, String pin) {
         sending = new Transfer(true, d.alias);
         transferChanged(true);
-        activeSender = new Sender(this);
+        activeSender = new Sender(this, pin);
         return activeSender;
     }
 
-    private Sender.Callback sendCallback() {
+    private Sender.Callback sendCallback(final PinRetry retry) {
         final Transfer t = sending;
         return new Sender.Callback() {
+            @Override public void onPinRequired(final boolean wrong) {
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        if (listener != null) listener.onPinRequired(retry, wrong);
+                    }
+                });
+            }
+
             @Override public void onFile(String name, int index, int count) {
                 t.file = name;
                 t.fileIndex = index;
@@ -372,8 +479,10 @@ public class LsService extends Service {
                 d.port = old.port;
                 d.https = old.https;
             }
+            d.favorite = favorites.contains(d);
             devices.put(d.key(), d);
         }
+        if (d.favorite) favorites.seen(d);
         stateChanged();
     }
 

@@ -104,6 +104,9 @@ final class Receiver implements MiniHttpServer.Handler {
     /** The last session the user cancelled here, so the sender's next upload is told why it's refused. */
     private String cancelledId;
     private IncomingRequest pending;
+    private static final int MAX_PIN_ATTEMPTS = 3;
+    /** Wrong PINs per sender address. */
+    private final Map<String, Integer> pinAttempts = new java.util.HashMap<String, Integer>();
 
     Receiver(LsService service) {
         this.service = service;
@@ -163,6 +166,7 @@ final class Receiver implements MiniHttpServer.Handler {
             return;
         }
         Device sender = Device.fromJson(info, req.remoteIp);
+        if (!checkPin(req, res)) return;
         service.onDeviceFound(sender);
 
         List<FileEntry> list = new ArrayList<FileEntry>();
@@ -258,6 +262,38 @@ final class Receiver implements MiniHttpServer.Handler {
         out.put("sessionId", s.id);
         out.put("files", tokens);
         res.json(200, out.toString());
+    }
+
+    /**
+     * LocalSend's "Require PIN": the sender adds {@code ?pin=} to prepare-upload. A missing PIN gets 401 so the
+     * sender asks its user; after {@link #MAX_PIN_ATTEMPTS} wrong ones from an address it gets 429, like
+     * upstream, until the PIN is changed or the app restarts.
+     */
+    private boolean checkPin(MiniHttpServer.Request req, MiniHttpServer.Response res) {
+        String want = service.receivePin();
+        if (want == null) return true;
+        String got = req.query.get("pin");
+        synchronized (pinAttempts) {
+            Integer n = pinAttempts.get(req.remoteIp);
+            int attempts = n != null ? n : 0;
+            if (attempts >= MAX_PIN_ATTEMPTS) {
+                res.json(429, "{\"message\":\"Too many attempts.\"}");
+                return false;
+            }
+            if (want.equals(got)) {
+                pinAttempts.remove(req.remoteIp);
+                return true;
+            }
+            if (got != null) pinAttempts.put(req.remoteIp, attempts + 1);
+        }
+        res.json(401, got == null ? "{\"message\":\"PIN required.\"}" : "{\"message\":\"Invalid PIN.\"}");
+        return false;
+    }
+
+    void clearPinAttempts() {
+        synchronized (pinAttempts) {
+            pinAttempts.clear();
+        }
     }
 
     private void upload(MiniHttpServer.Request req, MiniHttpServer.Response res) throws Exception {

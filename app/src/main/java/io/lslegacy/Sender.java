@@ -32,6 +32,9 @@ final class Sender {
         void onProgress(long sent, long total);
 
         void onDone(boolean ok, String message);
+
+        /** The receiver wants a PIN ({@code wrong}: the one sent was refused). {@link #onDone} follows. */
+        void onPinRequired(boolean wrong);
     }
 
     private static final class Item {
@@ -49,9 +52,12 @@ final class Sender {
     /** Closes the connection on cancel: after the last bytes are written, the sender only waits for a reply. */
     private final HttpClient.Abort abort = new HttpClient.Abort();
     private volatile String sessionId;
+    /** PIN for a receiver with "Require PIN" on, or null. */
+    private final String pin;
 
-    Sender(LsService service) {
+    Sender(LsService service, String pin) {
         this.service = service;
+        this.pin = pin;
     }
 
     void cancel() {
@@ -64,7 +70,15 @@ final class Sender {
             @Override public void run() {
                 List<Item> items = new ArrayList<Item>();
                 try {
-                    for (Uri u : uris) items.add(describe(service, u));
+                    for (Uri u : uris) {
+                        File dir = "file".equals(u.getScheme()) ? new File(u.getPath()) : null;
+                        if (dir != null && dir.isDirectory()) addFolder(dir, dir.getName(), items);
+                        else items.add(describe(service, u));
+                    }
+                    if (items.isEmpty()) {
+                        cb.onDone(false, "Nothing to send: the folder is empty");
+                        return;
+                    }
                 } catch (IOException e) {
                     cb.onDone(false, "Can't read file: " + e.getMessage());
                     return;
@@ -116,7 +130,8 @@ final class Sender {
             body.put("files", files);
 
             // The receiver holds this request open until its user accepts.
-            HttpClient.Response r = HttpClient.postJson(t, service.identity(), Protocol.API + "prepare-upload",
+            String prepare = Protocol.API + "prepare-upload" + (pin != null ? "?pin=" + HttpClient.enc(pin) : "");
+            HttpClient.Response r = HttpClient.postJson(t, service.identity(), prepare,
                     body.toString(), HttpClient.CONNECT_TIMEOUT, 180000, abort);
             switch (r.status) {
                 case 200:
@@ -125,7 +140,8 @@ final class Sender {
                     cb.onDone(true, items.size() == 1 && items.get(0).preview != null ? "Message sent" : "Nothing to send");
                     return;
                 case 401:
-                    cb.onDone(false, "The receiver requires a PIN (not supported yet)");
+                    cb.onPinRequired(pin != null);
+                    cb.onDone(false, pin != null ? "Wrong PIN for " + d.alias : d.alias + " requires a PIN");
                     return;
                 case 403:
                     cb.onDone(false, "Declined by " + d.alias);
@@ -134,7 +150,8 @@ final class Sender {
                     cb.onDone(false, d.alias + " is busy with another transfer");
                     return;
                 case 429:
-                    cb.onDone(false, "Too many requests, try again shortly");
+                    cb.onDone(false, pin != null ? "Too many wrong PINs. " + d.alias + " is refusing for now"
+                            : "Too many requests, try again shortly");
                     return;
                 default:
                     cb.onDone(false, "Receiver error (" + r.status + ")");
@@ -216,6 +233,27 @@ final class Sender {
         InputStream in = ctx.getContentResolver().openInputStream(it.uri);
         if (in == null) throw new IOException("Can't open " + it.uri);
         return in;
+    }
+
+    /**
+     * A folder is sent as its files, named with their path inside it ("Photos/2011/a.jpg"), as LocalSend
+     * does; the receiver recreates the folders. Hidden files are included, empty folders can't be sent.
+     */
+    private void addFolder(File dir, String path, List<Item> out) throws IOException {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        java.util.Arrays.sort(files);
+        for (File f : files) {
+            if (cancelled) throw new IOException("Cancelled");
+            String name = path + "/" + f.getName();
+            if (f.isDirectory()) {
+                addFolder(f, name, out);
+            } else if (f.isFile() && f.canRead()) {
+                Item it = describe(service, Uri.fromFile(f));
+                it.name = name;
+                out.add(it);
+            }
+        }
     }
 
     private static Item describe(Context ctx, Uri uri) throws IOException {

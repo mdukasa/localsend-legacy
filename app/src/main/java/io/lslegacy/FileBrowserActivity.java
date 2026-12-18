@@ -77,6 +77,18 @@ public class FileBrowserActivity extends Activity {
                 }
             }
         });
+        // Long-pressing a folder selects the whole folder; it arrives at the other end with its sub-folders.
+        list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            @Override public boolean onItemLongClick(AdapterView<?> parent, View view, int position, long id) {
+                File f = entries.get(position);
+                if (browsing || !f.isDirectory()) return false;
+                String p = f.getAbsolutePath();
+                if (!selected.remove(p)) selected.add(p);
+                adapter.notifyDataSetChanged();
+                updateButton();
+                return true;
+            }
+        });
         root.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
         sendButton = new Button(this);
@@ -155,9 +167,21 @@ public class FileBrowserActivity extends Activity {
     }
 
     private void updateButton() {
-        int n = selected.size();
-        sendButton.setEnabled(n > 0);
-        sendButton.setText(n == 0 ? "Tap files to select them" : "Send " + n + (n == 1 ? " file" : " files"));
+        int folders = 0, files = 0;
+        for (String p : selected) {
+            if (new File(p).isDirectory()) folders++;
+            else files++;
+        }
+        sendButton.setEnabled(folders + files > 0);
+        if (folders + files == 0) {
+            sendButton.setText("Tap files to select them; long-press a folder to send all of it");
+            return;
+        }
+        StringBuilder sb = new StringBuilder("Send ");
+        if (folders > 0) sb.append(folders).append(folders == 1 ? " folder" : " folders");
+        if (folders > 0 && files > 0) sb.append(" and ");
+        if (files > 0) sb.append(files).append(files == 1 ? " file" : " files");
+        sendButton.setText(sb);
     }
 
     private final class EntryAdapter extends BaseAdapter {
@@ -180,7 +204,7 @@ public class FileBrowserActivity extends Activity {
             ((TextView) v.findViewById(R.id.name)).setText(f.isDirectory() ? f.getName() + "/" : f.getName());
             ((TextView) v.findViewById(R.id.detail)).setText(f.isDirectory() ? "Folder" : Util.formatSize(f.length()));
             boolean ticked = selected.contains(f.getAbsolutePath());
-            check.setVisibility(f.isDirectory() || (browsing && !ticked) ? View.GONE : View.VISIBLE);
+            check.setVisibility((f.isDirectory() && !ticked) || (browsing && !ticked) ? View.GONE : View.VISIBLE);
             check.setChecked(selected.contains(f.getAbsolutePath()));
             return v;
         }

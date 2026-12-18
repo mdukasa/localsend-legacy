@@ -17,6 +17,8 @@ public final class Device {
     public long lastSeen;
     /** Whether port/protocol came from the peer rather than defaults. */
     public boolean hasNetwork;
+    /** In the user's favourites. */
+    public boolean favorite;
 
     public Device(String ip) {
         this.ip = ip;
@@ -39,6 +41,21 @@ public final class Device {
         return d;
     }
 
+    public Device copy() {
+        Device d = new Device(ip);
+        d.port = port;
+        d.https = https;
+        d.alias = alias;
+        d.version = version;
+        d.deviceModel = deviceModel;
+        d.deviceType = deviceType;
+        d.fingerprint = fingerprint;
+        d.lastSeen = lastSeen;
+        d.hasNetwork = hasNetwork;
+        d.favorite = favorite;
+        return d;
+    }
+
     public String key() {
         return fingerprint != null && fingerprint.length() > 0 ? fingerprint : ip;
     }
@@ -48,7 +65,10 @@ public final class Device {
     }
 
     public String subtitle() {
-        StringBuilder sb = new StringBuilder(ip);
+        StringBuilder sb = new StringBuilder();
+        if (favorite) sb.append(lastSeen == 0 ? "Favourite, not seen yet · " : "Favourite · ");
+        sb.append(ip);
+        if (port != Protocol.PORT) sb.append(':').append(port);
         if (deviceModel != null) sb.append(" · ").append(deviceModel);
         if (deviceType != null) sb.append(" · ").append(deviceType);
         if (!https) sb.append(" · http");

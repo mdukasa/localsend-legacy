@@ -102,13 +102,33 @@
         android:padding="8dp"
         android:visibility="gone" />
 
-    <TextView
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="Nearby devices"
-        android:textSize="16sp"
-        android:textStyle="bold" />
+        android:layout_marginTop="4dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Nearby devices"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <!-- For peers discovery can't find: another subnet, or a router that drops multicast. -->
+        <Button
+            android:id="@+id/add_ip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minHeight="0dp"
+            android:paddingLeft="10dp"
+            android:paddingRight="10dp"
+            android:singleLine="true"
+            android:text="Add by IP"
+            android:textSize="13sp" />
+    </LinearLayout>
 
     <FrameLayout
         android:layout_width="match_parent"

@@ -211,21 +211,38 @@ final class Discovery {
     }
 
     private void probe(String ip, boolean https, String body) {
+        Device d = probe(ip, Protocol.PORT, https, body, 1200);
+        if (d != null && !service.identity().fingerprint.equalsIgnoreCase(d.fingerprint)) service.onDeviceFound(d);
+    }
+
+    /**
+     * Registers with one address (blocking): for "Add by IP" and favourites that discovery didn't find.
+     * Returns the device, already reported to the service, or null if nothing answered there.
+     */
+    Device probeAddress(String ip, int port) {
+        Device d = probe(ip, port, true, service.infoJson(true).toString(), 3000);
+        if (d == null || service.identity().fingerprint.equalsIgnoreCase(d.fingerprint)) return null;
+        service.onDeviceFound(d);
+        return d;
+    }
+
+    /** POST /register; HTTPS first, then plain HTTP when the port is open but TLS fails. */
+    private Device probe(String ip, int port, boolean https, String body, int connectTimeout) {
         try {
-            HttpClient.Response r = HttpClient.postJson(new HttpClient.Target(ip, Protocol.PORT, https, null),
-                    service.identity(), Protocol.API + "register", body, 1200, 15000);
-            if (r.status != 200) return;
+            HttpClient.Response r = HttpClient.postJson(new HttpClient.Target(ip, port, https, null),
+                    service.identity(), Protocol.API + "register", body, connectTimeout, 15000);
+            if (r.status != 200) return null;
             JSONObject o = new JSONObject(r.text());
-            o.put("port", Protocol.PORT);
+            o.put("port", port);
             o.put("protocol", https ? "https" : "http");
-            Device d = Device.fromJson(o, ip);
-            if (!service.identity().fingerprint.equalsIgnoreCase(d.fingerprint)) service.onDeviceFound(d);
+            return Device.fromJson(o, ip);
         } catch (java.net.ConnectException | java.net.SocketTimeoutException e) {
-            // Nothing listening.
+            return null; // nothing listening
         } catch (IOException e) {
             // Port open but TLS failed: maybe a peer with encryption turned off.
-            if (https) probe(ip, false, body);
-        } catch (JSONException ignored) {
+            return https ? probe(ip, port, false, body, connectTimeout) : null;
+        } catch (JSONException e) {
+            return null;
         }
     }
 }

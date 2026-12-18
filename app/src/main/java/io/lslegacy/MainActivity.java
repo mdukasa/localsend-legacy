@@ -77,6 +77,17 @@ public class MainActivity extends Activity implements LsService.Listener {
                 onDeviceTapped(devices.get(position));
             }
         });
+        list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            @Override public boolean onItemLongClick(AdapterView<?> parent, View view, int position, long id) {
+                toggleFavorite(devices.get(position));
+                return true;
+            }
+        });
+        findViewById(R.id.add_ip).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                askAddress();
+            }
+        });
         // Refresh re-announces over multicast and also scans the subnet, for networks that drop multicast.
         findViewById(R.id.refresh).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(final View v) {
@@ -290,6 +301,27 @@ public class MainActivity extends Activity implements LsService.Listener {
         finish();
     }
 
+    @Override public void onPinRequired(final LsService.PinRetry retry, boolean wrong) {
+        final EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        new AlertDialog.Builder(this)
+                .setTitle(wrong ? "Wrong PIN, try again" : retry.device.alias + " requires a PIN")
+                .setMessage("Enter the PIN set on " + retry.device.alias + ".")
+                .setView(input)
+                .setPositiveButton("Send", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        String pin = input.getText().toString();
+                        if (pin.length() == 0) return;
+                        LsService s = LsService.get();
+                        if (s != null && !s.retryWithPin(retry, pin)) busy();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     @Override public void onSendDone(boolean ok, String message) {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show();
         if (ok) {
@@ -393,6 +425,90 @@ public class MainActivity extends Activity implements LsService.Listener {
                     }
                 })
                 .show();
+    }
+
+    private void toggleFavorite(final Device d) {
+        final boolean add = !d.favorite;
+        new AlertDialog.Builder(this)
+                .setTitle(d.alias)
+                .setItems(new CharSequence[]{add ? "Add to favourites" : "Remove from favourites"},
+                        new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface dialog, int which) {
+                                LsService s = LsService.get();
+                                if (s != null) s.setFavorite(d, add);
+                            }
+                        })
+                .show();
+    }
+
+    /**
+     * "Add by IP", like LocalSend's manual send: a full address, address:port, or just the last number
+     * ("45" or "#45", LocalSend's hashtag) for a device on this phone's own subnet.
+     */
+    private void askAddress() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (12 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, 0);
+        final EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setHint("192.168.1.20 or #20");
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        final CheckBox fav = new CheckBox(this);
+        fav.setText("Add to favourites");
+        fav.setChecked(true);
+        box.addView(input);
+        box.addView(fav);
+        new AlertDialog.Builder(this)
+                .setTitle("Add by IP address")
+                .setView(box)
+                .setPositiveButton("Connect", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        connect(input.getText().toString().trim(), fav.isChecked());
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void connect(String text, final boolean favorite) {
+        final LsService s = LsService.get();
+        if (s == null || !s.ready() || text.length() == 0) return;
+        if (text.startsWith("#")) text = text.substring(1);
+        int port = Protocol.PORT;
+        int colon = text.lastIndexOf(':');
+        if (colon > 0) {
+            try {
+                port = Integer.parseInt(text.substring(colon + 1));
+            } catch (NumberFormatException e) {
+                port = -1;
+            }
+            text = text.substring(0, colon);
+        }
+        if (text.matches("\\d{1,3}")) {
+            String self = Util.localIp(this);
+            if (self == null) {
+                Toast.makeText(this, "Not connected to a network", Toast.LENGTH_LONG).show();
+                return;
+            }
+            text = self.substring(0, self.lastIndexOf('.') + 1) + text;
+        }
+        if (port <= 0 || port > 65535 || text.length() == 0) {
+            Toast.makeText(this, "That isn't an address", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final String address = text + (port != Protocol.PORT ? ":" + port : "");
+        Toast.makeText(this, "Connecting to " + address + "…", Toast.LENGTH_SHORT).show();
+        s.probeAddress(text, port, new LsService.FoundCallback() {
+            @Override public void onResult(Device d) {
+                if (d == null) {
+                    Toast.makeText(MainActivity.this, "No LocalSend device answered at " + address, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (favorite) s.setFavorite(d, true);
+                Toast.makeText(MainActivity.this, "Found " + d.alias, Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     private static Intent pickIntent() {
@@ -527,6 +643,24 @@ public class MainActivity extends Activity implements LsService.Listener {
         final CheckBox history = new CheckBox(this);
         history.setText("Save to history");
         history.setChecked(s.saveHistory());
+        // LocalSend's "Require PIN": senders must enter it before files or messages are accepted.
+        final CheckBox requirePin = new CheckBox(this);
+        requirePin.setText("Require PIN to receive");
+        final EditText pin = new EditText(this);
+        pin.setSingleLine(true);
+        pin.setHint("PIN");
+        pin.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        String oldPin = s.receivePin();
+        requirePin.setChecked(oldPin != null);
+        pin.setText(oldPin != null ? oldPin : "");
+        pin.setVisibility(oldPin != null ? View.VISIBLE : View.GONE);
+        requirePin.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(android.widget.CompoundButton b, boolean on) {
+                pin.setVisibility(on ? View.VISIBLE : View.GONE);
+                if (on) pin.requestFocus();
+            }
+        });
         TextView info = new TextView(this);
         info.setText("Files are saved to " + Receiver.saveDir().getAbsolutePath()
                 + "\n\nFingerprint: " + (s.identity() != null ? s.identity().fingerprint.substring(0, 16) + "…" : "-"));
@@ -534,6 +668,8 @@ public class MainActivity extends Activity implements LsService.Listener {
         box.addView(alias);
         box.addView(auto);
         box.addView(history);
+        box.addView(requirePin);
+        box.addView(pin);
         box.addView(info);
         box.addView(aboutView());
         // Scrolls on short screens (a Wildfire S is 480 px tall).
@@ -544,7 +680,9 @@ public class MainActivity extends Activity implements LsService.Listener {
                 .setView(scroll)
                 .setPositiveButton("Save", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
-                        s.saveSettings(alias.getText().toString(), auto.isChecked(), history.isChecked());
+                        String p = pin.getText().toString().trim();
+                        s.saveSettings(alias.getText().toString(), auto.isChecked(), history.isChecked(),
+                                requirePin.isChecked() && p.length() > 0 ? p : null);
                     }
                 })
                 .setNegativeButton("Cancel", null)
